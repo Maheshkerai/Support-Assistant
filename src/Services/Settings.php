@@ -18,10 +18,19 @@ class Settings
 
     public function put(string $key, mixed $value): void
     {
+        $encoded = is_string($value)
+            ? $value
+            : json_encode($value, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+
         $this->table()->updateOrInsert(
             ['key' => $key],
-            ['value' => is_string($value) ? $value : json_encode($value), 'updated_at' => now(), 'created_at' => now()]
+            ['value' => $encoded !== false ? $encoded : 'null', 'updated_at' => now(), 'created_at' => now()]
         );
+    }
+
+    public function forget(string $key): void
+    {
+        $this->table()->where('key', $key)->delete();
     }
 
     private function table(): Builder

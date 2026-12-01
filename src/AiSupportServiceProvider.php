@@ -45,10 +45,11 @@ class AiSupportServiceProvider extends ServiceProvider
 
         Blade::component('ai-support::widget', \MaheshKerai\SupportAssistant\View\Components\Widget::class);
 
+        $this->commands([SyncDocumentationCommand::class]);
+
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__ . '/../config/ai-support.php' => config_path('ai-support.php')], 'ai-support-config');
             $this->publishes([__DIR__ . '/../resources/views' => resource_path('views/vendor/ai-support')], 'ai-support-views');
-            $this->commands([SyncDocumentationCommand::class]);
         }
     }
 }

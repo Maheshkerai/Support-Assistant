@@ -1,4 +1,4 @@
-![WRTeam AI Support Assistant](./WRTeam-AI-Support-Assistant-Banner.webp)
+![WRTeam AI Support Assistant](https://raw.githubusercontent.com/Maheshkerai/support-assistant/master/WRTeam-AI-Support-Assistant-Banner.jpg)
 
 # mahesh-kerai/support-assistant
 
@@ -128,13 +128,13 @@ Register each product with a unique slug, documentation base URL, and XML sitema
 ## Syncing Documentation
 
 ### From the Admin Panel (Recommended)
-Open **`/ai-support?tab=products`**, select **All active products** or a specific product in **Documentation sync command**, and click **Run** to execute `php artisan ai-support:sync` directly without terminal access. The table shows live status (`Pending` -> `In Progress` -> `Completed / Synced` or `Failed`), a live progress bar, and updates product document counts automatically.
+Open **`/ai-support?tab=products`** and click **Sync all** in **Documentation sync command** to sync all products, or click the **Sync** button on any individual product row in the documentation table to execute `php artisan ai-support:sync` directly without SSH or terminal access (you can also **Delete** any product row directly from the table). The sync command card shows live status (`Not synced` / `Pending` -> `In Progress` -> `Completed / Synced` or `Failed`), a live progress bar, and updates product document counts automatically.
 
 ### Via Artisan CLI / Scheduler
 You can also run or schedule documentation syncing via Artisan:
 
 ```bash
-# Sync all active products
+# Sync all products
 php artisan ai-support:sync
 
 # Sync a specific product by slug
@@ -208,7 +208,7 @@ Response JSON:
 
 ---
 
-## Production Checklist
+<!-- ## Production Checklist
 Before exposing the widget publicly:
 1. Replace `admin_middleware` with your application's real administrator authorization middleware/gate.
 2. Add CAPTCHA or bot protection on public chat endpoints if exposed to unauthenticated traffic.
@@ -216,7 +216,7 @@ Before exposing the widget publicly:
 4. For large or synonym-heavy knowledge bases, consider adding vector/hybrid retrieval alongside the built-in SQL + PHP ranked keyword search.
 5. Queue long-running `ai-support:sync` runs if indexing very large sitemaps.
 6. For multi-tenant apps that switch the default DB connection per tenant at runtime, ensure the admin routes and package models target your central database connection or are restricted to central-admin sessions.
-7. Review Gemini model availability, rate limits, and pricing before production rollout.
+7. Review Gemini model availability, rate limits, and pricing before production rollout. -->
 
 ## Security Notes
 - API keys saved in the Admin UI are encrypted with Laravel `Crypt` and never sent to browser JavaScript or re-populated into form inputs.

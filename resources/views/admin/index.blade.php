@@ -16,10 +16,11 @@
     );
     $resolvedSyncState = $syncState ?? [
         'run_id' => null,
+        'runner' => null,
         'command' => 'php artisan ai-support:sync',
         'product_slug' => null,
-        'status' => 'pending',
-        'status_label' => 'Pending',
+        'status' => 'idle',
+        'status_label' => 'Not synced',
         'total' => 0,
         'processed' => 0,
         'percent' => 0,
@@ -27,13 +28,26 @@
         'products_total' => 0,
         'products_completed' => 0,
         'current_product' => null,
-        'message' => 'Pending execution. Click Run to index configured sitemaps.',
+        'current_product_slug' => null,
+        'completed_slugs' => [],
+        'failed_slugs' => [],
+        'message' => 'Ready to sync. Click Sync all or sync an individual product below.',
         'error' => null,
         'started_at' => null,
         'updated_at' => null,
         'completed_at' => null,
     ];
-    $syncIsRunning = in_array($resolvedSyncState['status'], ['pending', 'in_progress'], true);
+    $syncIsRunning = $syncIsRunning ?? (in_array($resolvedSyncState['status'], ['pending', 'in_progress'], true) && !empty($resolvedSyncState['run_id']));
+    $formatSyncTimestamp = static function (?string $value): string {
+        if (!$value) {
+            return '';
+        }
+        try {
+            return \Illuminate\Support\Carbon::parse($value)->format('Y-m-d H:i:s');
+        } catch (\Throwable) {
+            return $value;
+        }
+    };
 
     $valProvider = $isSettingsPost ? (string) old('provider', 'gemini') : (string) $settings->get('provider', config('ai-support.provider', 'gemini'));
     $valModel = $isSettingsPost ? (string) old('model', $currentModel) : (string) $currentModel;
@@ -681,7 +695,9 @@
         }
 
         .btn-primary,
-        .btn-secondary {
+        .btn-secondary,
+        .btn-danger,
+        .btn-danger-solid {
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -713,6 +729,33 @@
 
         .btn-secondary:hover:not(:disabled) {
             border-color: var(--accent);
+        }
+
+        .btn-danger {
+            border: 1px solid var(--danger-border);
+            background: var(--danger-bg);
+            color: var(--danger-text);
+        }
+
+        .btn-danger:hover:not(:disabled) {
+            border-color: var(--danger-text);
+        }
+
+        .btn-danger-solid {
+            border: 0;
+            background: #dc2626;
+            color: #ffffff;
+        }
+
+        .btn-danger-solid:hover:not(:disabled) {
+            background: #b91c1c;
+        }
+
+        .row-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: nowrap;
         }
 
         button:disabled {
@@ -799,6 +842,17 @@
             background: var(--bg-card);
             color: var(--text-primary);
             box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+        }
+
+        dialog.api-dialog.confirm-dialog {
+            width: min(460px, calc(100vw - 32px));
+        }
+
+        .dialog-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            margin: 6px 0 0;
         }
 
         dialog.api-dialog:modal {
@@ -1010,7 +1064,7 @@
         .sync-head {
             display: flex;
             flex-wrap: wrap;
-            align-items: flex-end;
+            align-items: center;
             justify-content: space-between;
             gap: 12px;
         }
@@ -1021,17 +1075,8 @@
             font-weight: 700;
         }
 
-        .sync-scope-wrap {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            min-inline-size: 210px;
-        }
-
-        .control-compact {
-            min-block-size: 38px;
-            padding: 6px 10px;
-            font-size: 0.88rem;
+        .sync-time-nowrap {
+            white-space: nowrap;
         }
 
         .sync-cmd-code {
@@ -1042,13 +1087,20 @@
             border: 1px solid var(--border);
             background: var(--bg-input);
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.84rem;
+            font-size: 0.82rem;
             font-weight: 600;
-            white-space: nowrap;
+            max-inline-size: 100%;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .sync-table th,
+        .sync-table td {
+            padding: 10px;
         }
 
         .sync-details-cell {
-            min-inline-size: 240px;
+            min-inline-size: 0;
         }
 
         .sync-detail-msg {
@@ -1152,6 +1204,12 @@
             white-space: nowrap;
         }
 
+        .sync-pill[data-sync-status="idle"],
+        .sync-pill[data-sync-status="inactive"] {
+            background: var(--pill-off-bg);
+            color: var(--pill-off-text);
+        }
+
         .sync-pill[data-sync-status="pending"] {
             background: var(--pill-warn-bg);
             color: var(--pill-warn-text);
@@ -1239,33 +1297,31 @@
                 --label-2: "Slug";
                 --label-3: "Documents";
                 --label-4: "Last sync";
+                --label-5: "Action";
+            }
+
+            .responsive-table-wrap td:nth-child(n+2)::before {
+                font-weight: 600;
+                color: var(--text-muted);
+                display: block;
+                margin-block-end: 4px;
+                font-size: 0.8rem;
             }
 
             .responsive-table-wrap td:nth-child(2)::before {
                 content: var(--label-2) ": ";
-                font-weight: 600;
-                color: var(--text-muted);
-                display: block;
-                margin-block-end: 4px;
-                font-size: 0.8rem;
             }
 
             .responsive-table-wrap td:nth-child(3)::before {
                 content: var(--label-3) ": ";
-                font-weight: 600;
-                color: var(--text-muted);
-                display: block;
-                margin-block-end: 4px;
-                font-size: 0.8rem;
             }
 
             .responsive-table-wrap td:nth-child(4)::before {
                 content: var(--label-4) ": ";
-                font-weight: 600;
-                color: var(--text-muted);
-                display: block;
-                margin-block-end: 4px;
-                font-size: 0.8rem;
+            }
+
+            .responsive-table-wrap td:nth-child(5)::before {
+                content: var(--label-5) ": ";
             }
         }
 
@@ -1345,6 +1401,7 @@
         @if (session('status'))
             <div class="banner banner-success" role="status">{{ session('status') }}</div>
         @endif
+        <div id="ajax-status-banner" class="banner banner-success" role="status" hidden></div>
 
         @if ($errors->any())
             <div class="banner banner-error" role="alert">
@@ -1562,7 +1619,7 @@
         <section id="panel-products" class="card" role="tabpanel" aria-labelledby="tab-products" @if ($resolvedTab !== 'products') hidden @endif>
             <div class="card-head">
                 <h2 id="products-heading" class="card-title">Products and Documentation</h2>
-                <p class="card-subtitle">Register products and documentation sitemaps, then run <code>php artisan ai-support:sync</code> directly below or via CLI to index pages.</p>
+                <p class="card-subtitle">Register products and documentation sitemaps, then click <strong>Sync all</strong> or sync any added documentation row directly below — no SSH or terminal access required.</p>
             </div>
 
             <form method="post" action="{{ route('ai-support.admin.products.save') }}" aria-labelledby="products-heading">
@@ -1589,13 +1646,6 @@
                         <label for="product-version">Documentation version</label>
                         <input id="product-version" name="docs_version" class="control" value="{{ $isProductsPost ? old('docs_version') : '' }}" placeholder="1.13.0">
                     </div>
-                    <div class="field">
-                        <label for="product-active">Active status</label>
-                        <div class="toggle-controls" style="min-block-size: 44px;">
-                            <input type="checkbox" id="product-active" name="is_active" value="1" switch role="switch" class="mk-switch" @checked($isProductsPost ? (bool) old('is_active') : true)>
-                            <span class="hint">Include in scheduled/CLI syncs</span>
-                        </div>
-                    </div>
                 </div>
                 <div class="form-actions">
                     <button type="submit" class="btn-primary">Save product</button>
@@ -1606,22 +1656,13 @@
                 <div class="sync-head">
                     <div>
                         <h3 id="sync-heading" class="subcard-title">Documentation sync command</h3>
-                        <p class="hint">Execute and monitor <code>php artisan ai-support:sync</code> directly from the admin panel without terminal access.</p>
-                    </div>
-                    <div class="sync-scope-wrap">
-                        <label for="sync-product-scope" class="hint">Target product</label>
-                        <select id="sync-product-scope" class="control control-compact">
-                            <option value="">All active products</option>
-                            @foreach ($products->where('is_active', true) as $syncProd)
-                                <option value="{{ $syncProd->slug }}" @selected(($resolvedSyncState['product_slug'] ?? '') === $syncProd->slug)>{{ $syncProd->name }} ({{ $syncProd->slug }})</option>
-                            @endforeach
-                        </select>
+                        <p class="hint">Run <code>php artisan ai-support:sync</code> for all documentation from this page without SSH or terminal access.</p>
                     </div>
                 </div>
 
                 <div tabindex="0" role="region" aria-labelledby="sync-table-caption" class="table-wrap responsive-table-wrap">
                     <table id="sync-command-table" class="sync-table">
-                        <caption id="sync-table-caption" class="visually-hidden">Artisan documentation sync command execution and status</caption>
+                        <caption id="sync-table-caption" class="visually-hidden">General documentation sync execution and live status</caption>
                         <thead>
                             <tr>
                                 <th scope="col">Command</th>
@@ -1656,9 +1697,9 @@
                                     </div>
                                     <div id="sync-timestamps" class="hint sync-meta-line">
                                         @if (!empty($resolvedSyncState['completed_at']))
-                                            Last completed: {{ $resolvedSyncState['completed_at'] }}
+                                            Last completed: <span class="sync-time-nowrap">{{ $formatSyncTimestamp($resolvedSyncState['completed_at']) }}</span>
                                         @elseif (!empty($resolvedSyncState['started_at']))
-                                            Started: {{ $resolvedSyncState['started_at'] }}
+                                            Started: <span class="sync-time-nowrap">{{ $formatSyncTimestamp($resolvedSyncState['started_at']) }}</span>
                                         @else
                                             Ready to run from admin panel
                                         @endif
@@ -1673,8 +1714,8 @@
                                 </td>
                                 <td>
                                     <button type="button" id="run-sync-btn" class="btn-primary btn-sm"
-                                        aria-label="Run {{ $resolvedSyncState['command'] }}"
-                                        @disabled($syncIsRunning)>{{ $syncIsRunning ? 'Running...' : 'Run' }}</button>
+                                        aria-label="Sync all documentation"
+                                        @disabled($syncIsRunning)>{{ ($syncIsRunning && empty($resolvedSyncState['product_slug'])) ? 'Syncing...' : 'Sync all' }}</button>
                                 </td>
                             </tr>
                         </tbody>
@@ -1685,31 +1726,56 @@
 
             <div tabindex="0" role="region" aria-labelledby="products-table-caption" class="table-wrap responsive-table-wrap">
                 <table id="products-table" class="products-table">
-                    <caption id="products-table-caption" class="visually-hidden">Configured documentation products and last sync times</caption>
+                    <caption id="products-table-caption" class="visually-hidden">Added documentation products with individual sync and delete actions</caption>
                     <thead>
                         <tr>
                             <th scope="col">Product</th>
                             <th scope="col">Slug</th>
                             <th scope="col">Documents</th>
                             <th scope="col">Last sync</th>
+                            <th scope="col">Action</th>
                         </tr>
                     </thead>
                     <tbody id="products-table-body">
                         @forelse($products as $product)
-                            <tr>
+                            @php
+                                $canSync = !empty($product->docs_sitemap_url) && !empty($product->docs_base_url);
+                                $rowSyncing = $syncIsRunning && (($resolvedSyncState['current_product_slug'] ?? null) === $product->slug || ($resolvedSyncState['product_slug'] ?? null) === $product->slug);
+                            @endphp
+                            <tr data-product-row="{{ $product->slug }}">
                                 <th scope="row">{{ $product->name }}</th>
                                 <td><code>{{ $product->slug }}</code></td>
-                                <td>{{ $product->documents_count }}</td>
-                                <td>
-                                    {{ $product->last_synced_at ?? 'Never' }}
+                                <td data-cell="documents">{{ $product->documents_count }}</td>
+                                <td data-cell="last-sync">
+                                    <span class="sync-time-nowrap">{{ $product->last_synced_at ?? 'Never' }}</span>
                                     @if ($product->last_sync_error)
                                         <br><small class="hint-error">{{ $product->last_sync_error }}</small>
                                     @endif
                                 </td>
+                                <td data-cell="action">
+                                    <div class="row-actions">
+                                        <button type="button"
+                                            class="btn-primary btn-sm sync-product-btn"
+                                            data-sync-product="{{ $product->slug }}"
+                                            data-product-name="{{ $product->name }}"
+                                            data-can-sync="{{ $canSync ? '1' : '0' }}"
+                                            aria-label="Sync {{ $product->name }}"
+                                            @disabled($syncIsRunning || !$canSync)>{{ $rowSyncing ? 'Syncing...' : 'Sync' }}</button>
+                                        <button type="button"
+                                            class="btn-danger btn-sm delete-product-btn"
+                                            data-delete-url="{{ route('ai-support.admin.products.delete', $product) }}"
+                                            data-product-id="{{ $product->id }}"
+                                            data-product-slug="{{ $product->slug }}"
+                                            data-product-name="{{ $product->name }}"
+                                            data-documents-count="{{ $product->documents_count }}"
+                                            aria-label="Delete {{ $product->name }}"
+                                            @disabled($syncIsRunning)>Delete</button>
+                                    </div>
+                                </td>
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="4" class="hint">No products configured yet.</td>
+                                <td colspan="5" class="hint">No products configured yet.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -1717,6 +1783,22 @@
             </div>
         </section>
     </main>
+
+    <dialog id="delete-product-dialog" class="api-dialog confirm-dialog" closedby="any" aria-labelledby="delete-dialog-title">
+        <div class="dialog-head">
+            <h1 id="delete-dialog-title" class="dialog-title">Delete product?</h1>
+            <form method="dialog" class="dialog-close-form">
+                <button type="submit" value="cancel" class="dialog-close-btn" aria-label="Close confirmation">&times;</button>
+            </form>
+        </div>
+        <div class="dialog-body">
+            <p id="delete-dialog-message" class="hint">This will remove the product and all of its synced documentation pages.</p>
+            <form method="dialog" class="dialog-actions">
+                <button type="submit" value="cancel" class="btn-secondary btn-sm" autofocus>Cancel</button>
+                <button type="submit" value="delete" class="btn-danger-solid btn-sm">Delete</button>
+            </form>
+        </div>
+    </dialog>
 
     <dialog id="api-example-dialog" class="api-dialog" closedby="any" aria-labelledby="api-example-title">
         <div class="dialog-head">
@@ -1830,14 +1912,16 @@
             if (apiDialog && openApiModalBtn && !('commandForElement' in HTMLButtonElement.prototype)) {
                 openApiModalBtn.addEventListener('click', () => apiDialog.showModal());
             }
-            if (apiDialog && !('closedBy' in HTMLDialogElement.prototype)) {
-                const isOutside = (e) => {
-                    const r = apiDialog.getBoundingClientRect();
+            if (!('closedBy' in HTMLDialogElement.prototype)) {
+                const isOutside = (e, dlg) => {
+                    const r = dlg.getBoundingClientRect();
                     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
                 };
-                let pressedOutside = false;
-                apiDialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
-                apiDialog.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e)) apiDialog.close(); });
+                document.querySelectorAll('dialog[closedby="any"]').forEach((dlg) => {
+                    let pressedOutside = false;
+                    dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e, dlg); });
+                    dlg.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e, dlg)) dlg.close(); });
+                });
             }
 
             // Copy cURL button with Invoker Commands + fallback + live-region feedback
@@ -2048,8 +2132,7 @@
                 loadGeminiModels(false);
             }
 
-            // Documentation sync command execution & live progress polling
-            const syncScopeSelect = document.getElementById('sync-product-scope');
+            // Documentation sync & product delete actions (general Sync all + per-product Sync & Delete)
             const syncCommandText = document.getElementById('sync-command-text');
             const runSyncBtn = document.getElementById('run-sync-btn');
             const syncStatusPill = document.getElementById('sync-status-pill');
@@ -2063,37 +2146,184 @@
             const syncErrorBox = document.getElementById('sync-error-box');
             const syncLiveStatus = document.getElementById('sync-live-status');
             const productsTableBody = document.getElementById('products-table-body');
+            const ajaxStatusBanner = document.getElementById('ajax-status-banner');
+            const deleteDialog = document.getElementById('delete-product-dialog');
+            const deleteDialogMessage = document.getElementById('delete-dialog-message');
 
             const syncRunUrl = @json(route('ai-support.admin.sync.run'));
             const syncExecuteUrl = @json(route('ai-support.admin.sync.execute'));
             const syncStatusUrl = @json(route('ai-support.admin.sync.status'));
+            const deleteProductUrlTemplate = @json(route('ai-support.admin.products.delete', ['product' => '__PRODUCT_ID__']));
             const initialSyncState = @json($resolvedSyncState);
 
             let syncPollTimer = null;
             let syncPollBusy = false;
-            let currentSyncStatus = initialSyncState.status || 'pending';
-            let sawActiveSync = currentSyncStatus === 'pending' || currentSyncStatus === 'in_progress';
+            let syncStartBusy = false;
+            let activeInlineRunId = null;
+            let pendingSince = null;
+            let pendingRunId = null;
+            let pendingDeleteBtn = null;
+            let latestSyncState = initialSyncState || { status: 'idle' };
+            let sawActiveSync = isActiveSyncState(latestSyncState);
+
+            function showAjaxBanner(message, isError = false) {
+                if (!ajaxStatusBanner) return;
+                ajaxStatusBanner.textContent = message || '';
+                ajaxStatusBanner.className = 'banner ' + (isError ? 'banner-error' : 'banner-success');
+                ajaxStatusBanner.setAttribute('role', isError ? 'alert' : 'status');
+                ajaxStatusBanner.hidden = !message;
+            }
+
+            function buildDeleteUrl(productId) {
+                return deleteProductUrlTemplate.replace('__PRODUCT_ID__', encodeURIComponent(String(productId ?? '')));
+            }
 
             function formatCommandLabel(slug) {
                 return slug ? 'php artisan ai-support:sync ' + slug : 'php artisan ai-support:sync';
             }
 
-            if (syncScopeSelect && syncCommandText) {
-                syncScopeSelect.addEventListener('change', () => {
-                    const cmd = formatCommandLabel(syncScopeSelect.value.trim());
-                    syncCommandText.textContent = cmd;
-                    if (runSyncBtn) {
-                        runSyncBtn.setAttribute('aria-label', 'Run ' + cmd);
-                    }
-                });
+            function formatTimestamp(value) {
+                if (!value) return '';
+                const text = String(value).trim();
+                const match = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+                return match ? match[1] + ' ' + match[2] : text;
             }
 
-            function renderProductsRows(products) {
+            function isActiveSyncState(state) {
+                if (!state || typeof state !== 'object') return false;
+                const status = state.status || 'idle';
+                return (status === 'pending' || status === 'in_progress') && Boolean(state.run_id || state._optimistic);
+            }
+
+            function statusLabelFor(status) {
+                switch (status) {
+                    case 'pending': return 'Pending';
+                    case 'in_progress': return 'In Progress';
+                    case 'completed': return 'Completed / Synced';
+                    case 'failed': return 'Failed';
+                    default: return 'Not synced';
+                }
+            }
+
+            function createRowActions(product, state, active) {
+                const wrap = document.createElement('div');
+                wrap.className = 'row-actions';
+
+                const canSync = product.can_sync !== false;
+                const syncBtn = document.createElement('button');
+                syncBtn.type = 'button';
+                syncBtn.className = 'btn-primary btn-sm sync-product-btn';
+                syncBtn.dataset.syncProduct = product.slug || '';
+                syncBtn.dataset.productName = product.name || product.slug || '';
+                syncBtn.dataset.canSync = canSync ? '1' : '0';
+                syncBtn.setAttribute('aria-label', 'Sync ' + (product.name || product.slug || 'documentation'));
+                const rowSyncing = active && ((state?.current_product_slug === product.slug) || (state?.product_slug === product.slug));
+                syncBtn.disabled = active || !canSync;
+                syncBtn.textContent = rowSyncing ? 'Syncing...' : 'Sync';
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn-danger btn-sm delete-product-btn';
+                delBtn.dataset.deleteUrl = buildDeleteUrl(product.id);
+                delBtn.dataset.productId = String(product.id ?? '');
+                delBtn.dataset.productSlug = product.slug || '';
+                delBtn.dataset.productName = product.name || product.slug || '';
+                delBtn.dataset.documentsCount = String(product.documents_count ?? 0);
+                delBtn.setAttribute('aria-label', 'Delete ' + (product.name || product.slug || 'product'));
+                delBtn.disabled = active;
+                delBtn.textContent = 'Delete';
+
+                wrap.append(syncBtn, delBtn);
+                return wrap;
+            }
+
+            function buildProductRow(product, state, active) {
+                const tr = document.createElement('tr');
+                tr.dataset.productRow = product.slug || '';
+
+                const th = document.createElement('th');
+                th.scope = 'row';
+                th.textContent = product.name || '';
+                tr.appendChild(th);
+
+                const tdSlug = document.createElement('td');
+                const code = document.createElement('code');
+                code.textContent = product.slug || '';
+                tdSlug.appendChild(code);
+                tr.appendChild(tdSlug);
+
+                const tdDocs = document.createElement('td');
+                tdDocs.dataset.cell = 'documents';
+                tdDocs.textContent = String(product.documents_count ?? 0);
+                tr.appendChild(tdDocs);
+
+                const tdSync = document.createElement('td');
+                tdSync.dataset.cell = 'last-sync';
+                const timeSpan = document.createElement('span');
+                timeSpan.className = 'sync-time-nowrap';
+                timeSpan.textContent = product.last_synced_at || 'Never';
+                tdSync.appendChild(timeSpan);
+                if (product.last_sync_error) {
+                    tdSync.appendChild(document.createElement('br'));
+                    const small = document.createElement('small');
+                    small.className = 'hint-error';
+                    small.textContent = product.last_sync_error;
+                    tdSync.appendChild(small);
+                }
+                tr.appendChild(tdSync);
+
+                const tdAction = document.createElement('td');
+                tdAction.dataset.cell = 'action';
+                tdAction.appendChild(createRowActions(product, state, active));
+                tr.appendChild(tdAction);
+
+                return tr;
+            }
+
+            function updateExistingRow(tr, product, state, active) {
+                const tdDocs = tr.querySelector('[data-cell="documents"]');
+                if (tdDocs) {
+                    tdDocs.textContent = String(product.documents_count ?? 0);
+                }
+
+                const tdSync = tr.querySelector('[data-cell="last-sync"]');
+                if (tdSync) {
+                    const timeSpan = document.createElement('span');
+                    timeSpan.className = 'sync-time-nowrap';
+                    timeSpan.textContent = product.last_synced_at || 'Never';
+                    const nodes = [timeSpan];
+                    if (product.last_sync_error) {
+                        nodes.push(document.createElement('br'));
+                        const small = document.createElement('small');
+                        small.className = 'hint-error';
+                        small.textContent = product.last_sync_error;
+                        nodes.push(small);
+                    }
+                    tdSync.replaceChildren(...nodes);
+                }
+
+                const canSync = product.can_sync !== false;
+                const syncBtn = tr.querySelector('.sync-product-btn');
+                if (syncBtn) {
+                    syncBtn.dataset.canSync = canSync ? '1' : '0';
+                    const rowSyncing = active && ((state?.current_product_slug === product.slug) || (state?.product_slug === product.slug));
+                    syncBtn.disabled = active || !canSync;
+                    syncBtn.textContent = rowSyncing ? 'Syncing...' : 'Sync';
+                }
+
+                const delBtn = tr.querySelector('.delete-product-btn');
+                if (delBtn) {
+                    delBtn.dataset.documentsCount = String(product.documents_count ?? 0);
+                    delBtn.disabled = active;
+                }
+            }
+
+            function renderProductsRows(products, state, active) {
                 if (!productsTableBody || !Array.isArray(products)) return;
                 if (!products.length) {
                     const tr = document.createElement('tr');
                     const td = document.createElement('td');
-                    td.colSpan = 4;
+                    td.colSpan = 5;
                     td.className = 'hint';
                     td.textContent = 'No products configured yet.';
                     tr.appendChild(td);
@@ -2101,39 +2331,35 @@
                     return;
                 }
 
-                const rows = products.map((product) => {
-                    const tr = document.createElement('tr');
+                const existingRows = Array.from(productsTableBody.querySelectorAll('tr[data-product-row]'));
+                const sameShape = existingRows.length === products.length
+                    && existingRows.every((tr, idx) => tr.dataset.productRow === products[idx].slug);
 
-                    const th = document.createElement('th');
-                    th.scope = 'row';
-                    th.textContent = product.name || '';
-                    tr.appendChild(th);
+                if (sameShape) {
+                    existingRows.forEach((tr, idx) => updateExistingRow(tr, products[idx], state, active));
+                    return;
+                }
 
-                    const tdSlug = document.createElement('td');
-                    const code = document.createElement('code');
-                    code.textContent = product.slug || '';
-                    tdSlug.appendChild(code);
-                    tr.appendChild(tdSlug);
+                productsTableBody.replaceChildren(...products.map((product) => buildProductRow(product, state, active)));
+            }
 
-                    const tdDocs = document.createElement('td');
-                    tdDocs.textContent = String(product.documents_count ?? 0);
-                    tr.appendChild(tdDocs);
+            function syncRowButtonsWithoutProducts(state, active) {
+                if (!productsTableBody) return;
+                productsTableBody.querySelectorAll('tr[data-product-row]').forEach((tr) => {
+                    const slug = tr.dataset.productRow || '';
+                    const syncBtn = tr.querySelector('.sync-product-btn');
+                    const delBtn = tr.querySelector('.delete-product-btn');
+                    const canSync = syncBtn ? syncBtn.dataset.canSync !== '0' : true;
+                    const isCurrent = active && (state?.current_product_slug === slug || state?.product_slug === slug);
 
-                    const tdSync = document.createElement('td');
-                    tdSync.append(document.createTextNode(product.last_synced_at || 'Never'));
-                    if (product.last_sync_error) {
-                        tdSync.appendChild(document.createElement('br'));
-                        const small = document.createElement('small');
-                        small.className = 'hint-error';
-                        small.textContent = product.last_sync_error;
-                        tdSync.appendChild(small);
+                    if (syncBtn) {
+                        syncBtn.disabled = active || !canSync;
+                        syncBtn.textContent = isCurrent ? 'Syncing...' : 'Sync';
                     }
-                    tr.appendChild(tdSync);
-
-                    return tr;
+                    if (delBtn) {
+                        delBtn.disabled = active;
+                    }
                 });
-
-                productsTableBody.replaceChildren(...rows);
             }
 
             function stopSyncPolling() {
@@ -2143,21 +2369,32 @@
                 }
             }
 
+            function renderSyncTimestampLine(state) {
+                if (!syncTimestamps) return;
+                if (state.completed_at) {
+                    const span = document.createElement('span');
+                    span.className = 'sync-time-nowrap';
+                    span.textContent = formatTimestamp(state.completed_at);
+                    syncTimestamps.replaceChildren(document.createTextNode('Last completed: '), span);
+                } else if (state.started_at) {
+                    const span = document.createElement('span');
+                    span.className = 'sync-time-nowrap';
+                    span.textContent = formatTimestamp(state.started_at);
+                    syncTimestamps.replaceChildren(document.createTextNode('Started: '), span);
+                } else if (isActiveSyncState(state)) {
+                    syncTimestamps.textContent = 'Starting sync...';
+                } else {
+                    syncTimestamps.textContent = 'Ready to run from admin panel';
+                }
+            }
+
             function applySyncState(state, products) {
                 if (!state || typeof state !== 'object') return;
 
-                const status = state.status || 'pending';
-                const statusLabel = state.status_label || (
-                    status === 'in_progress'
-                        ? 'In Progress'
-                        : status === 'completed'
-                            ? 'Completed / Synced'
-                            : status === 'failed'
-                                ? 'Failed'
-                                : 'Pending'
-                );
-                const isActive = status === 'pending' || status === 'in_progress';
-                const wasActive = currentSyncStatus === 'pending' || currentSyncStatus === 'in_progress';
+                const status = state.status || 'idle';
+                const statusLabel = state.status_label || statusLabelFor(status);
+                const isActive = isActiveSyncState(state);
+                const wasActive = isActiveSyncState(latestSyncState);
 
                 if (isActive) {
                     sawActiveSync = true;
@@ -2176,15 +2413,7 @@
                     syncDetailMessage.textContent = state.message || '';
                 }
 
-                if (syncTimestamps) {
-                    if (state.completed_at) {
-                        syncTimestamps.textContent = 'Last completed: ' + state.completed_at;
-                    } else if (state.started_at) {
-                        syncTimestamps.textContent = 'Started: ' + state.started_at;
-                    } else {
-                        syncTimestamps.textContent = 'Ready to run from admin panel';
-                    }
-                }
+                renderSyncTimestampLine(state);
 
                 if (syncErrorBox) {
                     const errText = state.error || '';
@@ -2219,23 +2448,88 @@
 
                 if (runSyncBtn) {
                     runSyncBtn.disabled = isActive;
-                    runSyncBtn.textContent = isActive ? 'Running...' : 'Run';
-                }
-                if (syncScopeSelect) {
-                    syncScopeSelect.disabled = isActive;
+                    runSyncBtn.textContent = (isActive && !state.product_slug) ? 'Syncing...' : 'Sync all';
                 }
 
                 if (products) {
-                    renderProductsRows(products);
+                    renderProductsRows(products, state, isActive);
+                } else {
+                    syncRowButtonsWithoutProducts(state, isActive);
                 }
 
                 if (wasActive && !isActive && syncLiveStatus) {
                     syncLiveStatus.textContent = statusLabel + (state.message ? ': ' + state.message : '');
                 }
 
-                currentSyncStatus = status;
+                latestSyncState = state;
                 if (!isActive) {
                     stopSyncPolling();
+                    pendingSince = null;
+                    pendingRunId = null;
+                }
+            }
+
+            async function driveInlineSyncSteps(runId, slug) {
+                if (!runId || activeInlineRunId === runId) return;
+                activeInlineRunId = runId;
+                stopSyncPolling();
+
+                try {
+                    while (activeInlineRunId === runId) {
+                        const response = await fetch(syncExecuteUrl, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Accept': 'application/json',
+                                'X-CSRF-TOKEN': csrfToken,
+                            },
+                            body: JSON.stringify({
+                                run_id: runId,
+                                product: slug || null,
+                            }),
+                        });
+
+                        let execPayload = null;
+                        try {
+                            execPayload = await response.json();
+                        } catch {
+                            execPayload = null;
+                        }
+
+                        if (!response.ok || !execPayload || !execPayload.ok || !execPayload.state) {
+                            await pollSyncStatus();
+                            if (!isActiveSyncState(latestSyncState)) {
+                                break;
+                            }
+                            throw new Error((execPayload && execPayload.message) || 'Sync step failed.');
+                        }
+
+                        applySyncState(execPayload.state, execPayload.products);
+
+                        if (!isActiveSyncState(execPayload.state)) {
+                            break;
+                        }
+
+                        if (execPayload.state.runner === 'cli') {
+                            startSyncPolling(runId, slug);
+                            break;
+                        }
+                    }
+                } catch (err) {
+                    await pollSyncStatus();
+                    if (isActiveSyncState(latestSyncState)) {
+                        applySyncState({
+                            ...latestSyncState,
+                            status: 'failed',
+                            status_label: 'Failed',
+                            message: err.message || 'Failed while syncing documentation.',
+                            error: err.message || 'Failed while syncing documentation.',
+                        });
+                    }
+                } finally {
+                    if (activeInlineRunId === runId) {
+                        activeInlineRunId = null;
+                    }
                 }
             }
 
@@ -2249,8 +2543,27 @@
                     });
                     if (!response.ok) return;
                     const payload = await response.json();
-                    if (payload && payload.ok) {
+                    if (payload && payload.ok && payload.state) {
                         applySyncState(payload.state, payload.products);
+
+                        const needsResume = (
+                            payload.state.status === 'pending'
+                            || (payload.state.status === 'in_progress' && payload.state.runner === 'web')
+                        ) && payload.state.run_id && activeInlineRunId !== payload.state.run_id;
+
+                        if (needsResume) {
+                            const stateStamp = String(payload.state.run_id) + ':' + String(payload.state.updated_at || '');
+                            const stallThreshold = payload.state.status === 'pending' ? 2000 : 8000;
+                            if (pendingRunId !== stateStamp) {
+                                pendingRunId = stateStamp;
+                                pendingSince = Date.now();
+                            } else if (pendingSince && (Date.now() - pendingSince) >= stallThreshold) {
+                                driveInlineSyncSteps(payload.state.run_id, payload.state.product_slug || null);
+                            }
+                        } else {
+                            pendingSince = null;
+                            pendingRunId = null;
+                        }
                     }
                 } catch {
                     // Keep polling silently while transient network blips settle.
@@ -2259,89 +2572,168 @@
                 }
             }
 
-            function startSyncPolling() {
+            function startSyncPolling(runId = null, slug = null) {
+                if (runId) {
+                    pendingRunId = runId;
+                    pendingSince = Date.now();
+                }
                 if (syncPollTimer !== null) return;
                 syncPollTimer = setInterval(pollSyncStatus, 1000);
             }
 
-            if (runSyncBtn) {
-                runSyncBtn.addEventListener('click', async () => {
-                    if (runSyncBtn.disabled) return;
-                    const slug = syncScopeSelect ? syncScopeSelect.value.trim() : '';
+            async function startSync(slug = '') {
+                if (syncStartBusy || isActiveSyncState(latestSyncState)) return;
+                syncStartBusy = true;
+                stopSyncPolling();
+                activeInlineRunId = null;
 
-                    sawActiveSync = true;
+                const cleanSlug = String(slug || '').trim();
+                sawActiveSync = true;
+                applySyncState({
+                    _optimistic: true,
+                    run_id: null,
+                    command: formatCommandLabel(cleanSlug),
+                    product_slug: cleanSlug || null,
+                    current_product_slug: cleanSlug || null,
+                    status: 'pending',
+                    status_label: 'Pending',
+                    total: 0,
+                    processed: 0,
+                    percent: 0,
+                    message: 'Queuing documentation sync...',
+                    error: null,
+                    started_at: null,
+                    completed_at: null,
+                });
+
+                try {
+                    const response = await fetch(syncRunUrl, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': csrfToken,
+                        },
+                        body: JSON.stringify({ product: cleanSlug || null }),
+                    });
+                    const payload = await response.json();
+                    if (!response.ok || !payload.ok) {
+                        throw new Error((payload && payload.message) || 'Failed to start documentation sync.');
+                    }
+
+                    applySyncState(payload.state, payload.products);
+
+                    if (isActiveSyncState(payload.state) && payload.state.run_id) {
+                        if (payload.execution_mode === 'cli') {
+                            startSyncPolling(payload.state.run_id, payload.state.product_slug || null);
+                        } else {
+                            driveInlineSyncSteps(payload.state.run_id, payload.state.product_slug || null);
+                        }
+                    }
+                } catch (err) {
                     applySyncState({
-                        command: formatCommandLabel(slug),
-                        status: 'pending',
-                        status_label: 'Pending',
+                        command: formatCommandLabel(cleanSlug),
+                        product_slug: cleanSlug || null,
+                        status: 'failed',
+                        status_label: 'Failed',
                         total: 0,
                         processed: 0,
                         percent: 0,
-                        message: 'Queuing documentation sync...',
-                        error: null,
-                        started_at: new Date().toISOString(),
-                        completed_at: null,
+                        message: err.message || 'Failed to execute sync command.',
+                        error: err.message || 'Failed to execute sync command.',
                     });
+                } finally {
+                    syncStartBusy = false;
+                }
+            }
 
-                    try {
-                        const response = await fetch(syncRunUrl, {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Accept': 'application/json',
-                                'X-CSRF-TOKEN': csrfToken,
-                            },
-                            body: JSON.stringify({ product: slug || null }),
-                        });
-                        const payload = await response.json();
-                        if (!response.ok || !payload.ok) {
-                            throw new Error((payload && payload.message) || 'Failed to start documentation sync.');
-                        }
+            async function performProductDelete(btn) {
+                if (!btn || btn.disabled) return;
+                const deleteUrl = btn.dataset.deleteUrl || buildDeleteUrl(btn.dataset.productId);
+                if (!deleteUrl) return;
 
+                const row = btn.closest('tr');
+                const syncBtn = row ? row.querySelector('.sync-product-btn') : null;
+                btn.disabled = true;
+                btn.textContent = 'Deleting...';
+                if (syncBtn) syncBtn.disabled = true;
+
+                try {
+                    const response = await fetch(deleteUrl, {
+                        method: 'DELETE',
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-CSRF-TOKEN': csrfToken,
+                        },
+                    });
+                    const payload = await response.json();
+                    if (!response.ok || !payload.ok) {
+                        throw new Error((payload && payload.message) || 'Failed to delete product.');
+                    }
+
+                    if (payload.state) {
+                        sawActiveSync = false;
                         applySyncState(payload.state, payload.products);
+                    } else if (payload.products) {
+                        renderProductsRows(payload.products, latestSyncState, isActiveSyncState(latestSyncState));
+                    }
 
-                        if (payload.state && (payload.state.status === 'pending' || payload.state.status === 'in_progress')) {
-                            startSyncPolling();
-                        }
+                    const msg = payload.message || 'Product deleted.';
+                    showAjaxBanner(msg, false);
+                    if (syncLiveStatus) syncLiveStatus.textContent = msg;
+                } catch (err) {
+                    btn.disabled = false;
+                    btn.textContent = 'Delete';
+                    if (syncBtn) syncBtn.disabled = syncBtn.dataset.canSync === '0' || isActiveSyncState(latestSyncState);
+                    const msg = err.message || 'Failed to delete product.';
+                    showAjaxBanner(msg, true);
+                    if (syncLiveStatus) syncLiveStatus.textContent = msg;
+                }
+            }
 
-                        if (payload.execution_mode === 'inline_required' && payload.state && payload.state.run_id) {
-                            fetch(syncExecuteUrl, {
-                                method: 'POST',
-                                headers: {
-                                    'Content-Type': 'application/json',
-                                    'Accept': 'application/json',
-                                    'X-CSRF-TOKEN': csrfToken,
-                                },
-                                body: JSON.stringify({
-                                    run_id: payload.state.run_id,
-                                    product: slug || null,
-                                }),
-                            })
-                                .then((r) => r.json())
-                                .then((execPayload) => {
-                                    if (execPayload && execPayload.ok) {
-                                        applySyncState(execPayload.state, execPayload.products);
-                                    }
-                                })
-                                .catch(() => pollSyncStatus());
+            if (deleteDialog) {
+                deleteDialog.addEventListener('close', () => {
+                    const choice = deleteDialog.returnValue;
+                    deleteDialog.returnValue = '';
+                    const targetBtn = pendingDeleteBtn;
+                    pendingDeleteBtn = null;
+                    if (choice === 'delete' && targetBtn) {
+                        performProductDelete(targetBtn);
+                    }
+                });
+            }
+
+            if (runSyncBtn) {
+                runSyncBtn.addEventListener('click', () => startSync(''));
+            }
+
+            if (productsTableBody) {
+                productsTableBody.addEventListener('click', (event) => {
+                    const syncBtn = event.target.closest('.sync-product-btn');
+                    if (syncBtn && !syncBtn.disabled) {
+                        startSync(syncBtn.dataset.syncProduct || '');
+                        return;
+                    }
+
+                    const delBtn = event.target.closest('.delete-product-btn');
+                    if (!delBtn || delBtn.disabled) return;
+
+                    if (deleteDialog && typeof deleteDialog.showModal === 'function') {
+                        pendingDeleteBtn = delBtn;
+                        if (deleteDialogMessage) {
+                            const name = delBtn.dataset.productName || delBtn.dataset.productSlug || 'this product';
+                            const docs = Number(delBtn.dataset.documentsCount || 0);
+                            deleteDialogMessage.textContent = 'Delete "' + name + '" and remove ' + docs + ' synced documentation page(s)? This cannot be undone.';
                         }
-                    } catch (err) {
-                        applySyncState({
-                            command: formatCommandLabel(slug),
-                            status: 'failed',
-                            status_label: 'Failed',
-                            total: 0,
-                            processed: 0,
-                            percent: 0,
-                            message: err.message || 'Failed to execute sync command.',
-                            error: err.message || 'Failed to execute sync command.',
-                        });
+                        deleteDialog.showModal();
+                    } else {
+                        performProductDelete(delBtn);
                     }
                 });
             }
 
             if (sawActiveSync) {
-                startSyncPolling();
+                startSyncPolling(latestSyncState.run_id || null, latestSyncState.product_slug || null);
                 pollSyncStatus();
             }
 

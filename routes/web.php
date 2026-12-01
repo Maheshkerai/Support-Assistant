@@ -10,6 +10,7 @@ Route::prefix(config('ai-support.admin_path', 'ai-support'))
         Route::get('/', [AdminController::class, 'index'])->name('index');
         Route::get('/settings', [AdminController::class, 'settingsPage'])->name('settings.index');
         Route::post('/products', [AdminController::class, 'saveProduct'])->name('products.save');
+        Route::delete('/products/{product}', [AdminController::class, 'deleteProduct'])->name('products.delete');
         Route::post('/sync', [AdminController::class, 'runSync'])->name('sync.run');
         Route::post('/sync/execute', [AdminController::class, 'executeSyncFallback'])->name('sync.execute');
         Route::get('/sync/status', [AdminController::class, 'syncStatus'])->name('sync.status');

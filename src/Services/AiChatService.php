@@ -23,7 +23,7 @@ class AiChatService
             throw new RuntimeException('AI support is currently disabled.');
         }
 
-        $product = Product::where('slug', $productSlug)->where('is_active', true)->firstOrFail();
+        $product = Product::where('slug', $productSlug)->firstOrFail();
         $conversation = $conversationUuid
             ? Conversation::where('conversation_uuid', $conversationUuid)->where('product_slug', $productSlug)->first()
             : null;

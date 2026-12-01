@@ -35,7 +35,7 @@ class AdminController extends Controller
             'docs_sitemap_url' => ['required', 'url', 'max:2048'],
             'docs_version' => ['nullable', 'string', 'max:50'],
         ]);
-        Product::updateOrCreate(['slug' => $data['slug']], $data + ['is_active' => $request->boolean('is_active')]);
+        Product::updateOrCreate(['slug' => $data['slug']], $data + ['is_active' => true]);
 
         return redirect()
             ->route('ai-support.admin.index', ['tab' => 'products'])
@@ -127,18 +127,25 @@ class AdminController extends Controller
             return response()->json([
                 'ok' => true,
                 'already_running' => true,
-                'execution_mode' => 'async_cli',
+                'execution_mode' => ($state['runner'] ?? null) === 'cli' ? 'cli' : 'artisan',
                 'state' => $state,
                 'products' => $this->serializeProducts(),
             ]);
         }
 
-        $mode = $sync->launchBackgroundSync($state['product_slug'] ?? null, (string) $state['run_id']);
+        if (empty($queued['started'])) {
+            return response()->json([
+                'ok' => false,
+                'message' => $queued['error'] ?? 'Unable to queue documentation sync.',
+                'state' => $state,
+                'products' => $this->serializeProducts(),
+            ], 422);
+        }
 
         return response()->json([
             'ok' => true,
             'already_running' => false,
-            'execution_mode' => $mode,
+            'execution_mode' => 'artisan',
             'state' => $state,
             'products' => $this->serializeProducts(),
         ]);
@@ -151,20 +158,11 @@ class AdminController extends Controller
             'product' => ['nullable', 'alpha_dash', 'max:100'],
         ]);
 
-        $current = $sync->getState();
-        if (($current['run_id'] ?? null) !== $data['run_id'] || ($current['status'] ?? '') !== 'pending') {
-            return response()->json([
-                'ok' => true,
-                'state' => $current,
-                'products' => $this->serializeProducts(),
-            ]);
-        }
-
         if ($request->hasSession()) {
             $request->session()->save();
         }
 
-        $finalState = $sync->executeSync($data['product'] ?? null, $data['run_id']);
+        $finalState = $sync->runArtisanSync($data['product'] ?? null, $data['run_id'], true);
 
         return response()->json([
             'ok' => true,
@@ -175,11 +173,47 @@ class AdminController extends Controller
 
     public function syncStatus(DocumentationSyncService $sync)
     {
+        $state = $sync->getState();
+
         return response()->json([
             'ok' => true,
-            'state' => $sync->getState(),
+            'state' => $state,
             'products' => $this->serializeProducts(),
         ]);
+    }
+
+    public function deleteProduct(Request $request, Product $product, DocumentationSyncService $sync)
+    {
+        if ($sync->isSyncRunning()) {
+            $message = 'Cannot delete a product while documentation sync is in progress.';
+            if ($request->expectsJson()) {
+                return response()->json(['ok' => false, 'message' => $message], 409);
+            }
+
+            return redirect()
+                ->route('ai-support.admin.index', ['tab' => 'products'])
+                ->withErrors($message);
+        }
+
+        $slug = $product->slug;
+        $name = $product->name;
+        $product->documents()->delete();
+        $product->delete();
+
+        $state = $sync->onProductDeleted($slug);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok' => true,
+                'message' => "Deleted {$name}.",
+                'state' => $state,
+                'products' => $this->serializeProducts(),
+            ]);
+        }
+
+        return redirect()
+            ->route('ai-support.admin.index', ['tab' => 'products'])
+            ->with('status', "Deleted {$name}.");
     }
 
     public function deleteDocument(Document $document)
@@ -194,6 +228,8 @@ class AdminController extends Controller
     private function renderAdmin(Settings $settings, GeminiProvider $gemini, DocumentationSyncService $sync, string $activeTab)
     {
         $products = Product::withCount('documents')->latest()->get();
+        $syncState = $sync->getState();
+
         $currentModel = (string) ($settings->get('model') ?: config('ai-support.model', 'gemini-3.5-flash-lite'));
         $seedModels = array_values(array_unique(array_filter([
             $currentModel,
@@ -214,7 +250,8 @@ class AdminController extends Controller
             'activeTab' => $activeTab,
             'apiEndpoint' => $apiEndpoint,
             'exampleProduct' => $exampleProduct,
-            'syncState' => $sync->getState(),
+            'syncState' => $syncState,
+            'syncIsRunning' => $sync->isSyncRunning($syncState),
         ]);
     }
 
@@ -223,15 +260,20 @@ class AdminController extends Controller
         return Product::withCount('documents')
             ->latest()
             ->get()
-            ->map(static fn(Product $product): array => [
-                'id' => $product->id,
-                'name' => $product->name,
-                'slug' => $product->slug,
-                'is_active' => (bool) $product->is_active,
-                'documents_count' => (int) $product->documents_count,
-                'last_synced_at' => $product->last_synced_at ? (string) $product->last_synced_at : 'Never',
-                'last_sync_error' => $product->last_sync_error,
-            ])
+            ->map(function (Product $product): array {
+                $canSync = !empty($product->docs_sitemap_url) && !empty($product->docs_base_url);
+
+                return [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'slug' => $product->slug,
+                    'docs_version' => $product->docs_version,
+                    'can_sync' => $canSync,
+                    'documents_count' => (int) $product->documents_count,
+                    'last_synced_at' => $product->last_synced_at ? (string) $product->last_synced_at : 'Never',
+                    'last_sync_error' => $product->last_sync_error,
+                ];
+            })
             ->values()
             ->all();
     }
