@@ -114,6 +114,59 @@ class DocumentationSearchService
     }
 
     /**
+     * The contiguous part of a page that says most about the question, so long pages cost
+     * fewer tokens without breaking a sequence of steps apart.
+     */
+    public function excerpt(string $content, string $question, int $limit): string
+    {
+        $length = mb_strlen($content);
+        if ($limit <= 0 || $length <= $limit) {
+            return $content;
+        }
+
+        $size = max(100, min(500, intdiv($limit, 4)));
+        $terms = collect($this->extractConcepts($question))->flatten()->unique()->values()->all();
+        $scores = array_map(function (string $chunk) use ($terms): float {
+            $score = 0.0;
+            foreach ($terms as $term) {
+                $hits = mb_substr_count(mb_strtolower($chunk), $term);
+                // Covering more of the question matters more than repeating one word.
+                $score += $hits > 0 ? 1.0 + min(10, $hits) / 10 : 0.0;
+            }
+
+            return $score;
+        }, mb_str_split($content, $size));
+
+        $window = max(1, intdiv($limit, $size));
+        $last = max(0, count($scores) - $window);
+        $sum = array_sum(array_slice($scores, 0, $window));
+        $best = 0;
+        $bestSum = $sum;
+        for ($start = 1; $start <= $last; $start++) {
+            $sum += $scores[$start + $window - 1] - $scores[$start - 1];
+            if ($sum > $bestSum + 0.0001) {
+                $best = $start;
+                $bestSum = $sum;
+            }
+        }
+
+        // The earliest best window can end on its first match; move up so the text after it is kept.
+        if ($bestSum > 0.0001) {
+            for ($first = $best; $scores[$first] <= 0.0 && $first < $last; $first++);
+            $best = max($best, min($last, $first - 1));
+        }
+
+        $offset = $best * $size;
+        $text = mb_substr($content, $offset, $limit);
+        if ($offset > 0) {
+            $space = mb_strpos($text, ' ');
+            $text = '… ' . ($space !== false && $space < 80 ? mb_substr($text, $space + 1) : $text);
+        }
+
+        return $offset + $limit < $length ? $text . ' …' : $text;
+    }
+
+    /**
      * Extract meaningful query concepts along with simple singular/spacing variants.
      *
      * @return list<list<string>>
@@ -129,11 +182,11 @@ class DocumentationSearchService
         $meaningful = $tokens
             ->reject(fn(string $t) => in_array($t, self::STOPWORDS, true))
             ->unique()
-            ->take(12)
+            ->take(8)
             ->values();
 
         if ($meaningful->isEmpty()) {
-            $meaningful = $tokens->unique()->take(12)->values();
+            $meaningful = $tokens->unique()->take(8)->values();
         }
 
         return $meaningful->map(fn(string $term) => $this->termVariants($term))->all();

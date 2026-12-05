@@ -5,25 +5,38 @@ namespace MaheshKerai\SupportAssistant\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use MaheshKerai\SupportAssistant\Models\Document;
 use MaheshKerai\SupportAssistant\Models\Product;
 use MaheshKerai\SupportAssistant\Services\DocumentationSyncService;
 use MaheshKerai\SupportAssistant\Services\GeminiProvider;
+use MaheshKerai\SupportAssistant\Services\SecuritySettings;
 use MaheshKerai\SupportAssistant\Services\Settings;
+use MaheshKerai\SupportAssistant\Services\WidgetTemplates;
 use Throwable;
 
 class AdminController extends Controller
 {
-    public function index(Request $request, Settings $settings, GeminiProvider $gemini, DocumentationSyncService $sync)
-    {
+    public function index(
+        Request $request,
+        Settings $settings,
+        SecuritySettings $security,
+        GeminiProvider $gemini,
+        DocumentationSyncService $sync
+    ) {
         $activeTab = $request->query('tab') === 'products' ? 'products' : 'settings';
 
-        return $this->renderAdmin($settings, $gemini, $sync, $activeTab);
+        return $this->renderAdmin($settings, $security, $gemini, $sync, $activeTab);
     }
 
-    public function settingsPage(Settings $settings, GeminiProvider $gemini, DocumentationSyncService $sync)
-    {
-        return $this->renderAdmin($settings, $gemini, $sync, 'settings');
+    public function settingsPage(
+        Settings $settings,
+        SecuritySettings $security,
+        GeminiProvider $gemini,
+        DocumentationSyncService $sync
+    ) {
+        return $this->renderAdmin($settings, $security, $gemini, $sync, 'settings');
     }
 
     public function saveProduct(Request $request)
@@ -64,7 +77,7 @@ class AdminController extends Controller
         }
     }
 
-    public function settings(Request $request, Settings $settings)
+    public function settings(Request $request, Settings $settings, SecuritySettings $security)
     {
         $data = $request->validate([
             'enabled' => ['nullable', 'boolean'],
@@ -78,10 +91,59 @@ class AdminController extends Controller
             'welcome_message' => ['required', 'string', 'max:1000'],
             'widget_position' => ['required', 'in:bottom-right,bottom-left'],
             'primary_color' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'widget_template' => ['nullable', 'string', Rule::in(WidgetTemplates::keys())],
             'fallback_message' => ['required', 'string', 'max:1000'],
             'rate_limit_per_minute' => ['required', 'integer', 'min:1', 'max:300'],
+            'rate_limit_per_hour' => ['nullable', 'integer', 'min:1', 'max:5000'],
+            'ip_rate_limit_per_minute' => ['nullable', 'integer', 'min:1', 'max:1000'],
+            'ip_rate_limit_per_hour' => ['nullable', 'integer', 'min:1', 'max:10000'],
+            'max_messages_per_conversation' => ['nullable', 'integer', 'min:0', 'max:500'],
+            'duplicate_window_seconds' => ['nullable', 'integer', 'min:0', 'max:300'],
             'max_output_tokens' => ['required', 'integer', 'min:100', 'max:8192'],
+            'recaptcha_enabled' => ['nullable', 'boolean'],
+            'recaptcha_version' => ['nullable', Rule::in(['v3', 'v2'])],
+            'recaptcha_site_key' => ['nullable', 'string', 'max:255'],
+            'recaptcha_secret_key' => ['nullable', 'string', 'max:500'],
+            'clear_recaptcha_secret_key' => ['nullable', 'boolean'],
+            'recaptcha_min_score' => ['nullable', 'numeric', 'min:0.1', 'max:0.9'],
+            'recaptcha_skip_authenticated' => ['nullable', 'boolean'],
+            'allowed_origins' => ['nullable', 'string', 'max:2000'],
+            'api_access_token' => ['nullable', 'string', 'max:500'],
+            'clear_api_access_token' => ['nullable', 'boolean'],
         ]);
+
+        $recaptchaEnabled = $request->boolean('recaptcha_enabled');
+        $recaptchaSiteKey = $request->has('recaptcha_site_key')
+            ? trim((string) ($data['recaptcha_site_key'] ?? ''))
+            : $security->recaptchaSiteKey();
+        $recaptchaSecretInput = trim((string) ($data['recaptcha_secret_key'] ?? ''));
+        $clearRecaptchaSecret = $request->boolean('clear_recaptcha_secret_key');
+
+        $validationErrors = [];
+        if ($recaptchaEnabled) {
+            if ($recaptchaSiteKey === '') {
+                $validationErrors['recaptcha_site_key'] = 'A Google reCAPTCHA Site Key is required when reCAPTCHA is enabled.';
+            }
+
+            $hasEffectiveSecret = $recaptchaSecretInput !== ''
+                || (!$clearRecaptchaSecret && $security->hasRecaptchaSecretKey());
+            if (!$hasEffectiveSecret) {
+                $validationErrors['recaptcha_secret_key'] = 'A Google reCAPTCHA Secret Key is required when reCAPTCHA is enabled.';
+            }
+        }
+
+        $normalizedOrigins = null;
+        if ($request->has('allowed_origins')) {
+            try {
+                $normalizedOrigins = $this->normalizeAllowedOrigins((string) ($data['allowed_origins'] ?? ''));
+            } catch (ValidationException $e) {
+                $validationErrors = array_merge($validationErrors, $e->errors());
+            }
+        }
+
+        if ($validationErrors !== []) {
+            throw ValidationException::withMessages($validationErrors);
+        }
 
         $enabled = $request->boolean('enabled');
         $settings->put('enabled', $enabled);
@@ -103,12 +165,59 @@ class AdminController extends Controller
             $settings->put($key, $data[$key]);
         }
 
+        $settings->put('widget_template', WidgetTemplates::resolve($data['widget_template'] ?? $settings->get('widget_template')));
         $settings->put('rate_limit_per_minute', (int) $data['rate_limit_per_minute']);
         $settings->put('max_output_tokens', (int) $data['max_output_tokens']);
+
+        foreach (
+            [
+                'rate_limit_per_hour',
+                'ip_rate_limit_per_minute',
+                'ip_rate_limit_per_hour',
+                'max_messages_per_conversation',
+                'duplicate_window_seconds',
+            ] as $intKey
+        ) {
+            if (array_key_exists($intKey, $data) && $data[$intKey] !== null) {
+                $settings->put($intKey, (int) $data[$intKey]);
+            }
+        }
+
+        $settings->put('recaptcha_enabled', $recaptchaEnabled);
+        if (array_key_exists('recaptcha_version', $data) && $data['recaptcha_version'] !== null) {
+            $settings->put('recaptcha_version', $data['recaptcha_version']);
+        }
+        if ($request->has('recaptcha_site_key')) {
+            $settings->put('recaptcha_site_key', $recaptchaSiteKey);
+        }
+        if (array_key_exists('recaptcha_min_score', $data) && $data['recaptcha_min_score'] !== null) {
+            $settings->put('recaptcha_min_score', round(max(0.1, min(0.9, (float) $data['recaptcha_min_score'])), 2));
+        }
+        if ($request->has('recaptcha_skip_authenticated')) {
+            $settings->put('recaptcha_skip_authenticated', $request->boolean('recaptcha_skip_authenticated'));
+        }
+
+        if ($recaptchaSecretInput !== '') {
+            $settings->put('recaptcha_secret_key', Crypt::encryptString($recaptchaSecretInput));
+        } elseif ($clearRecaptchaSecret) {
+            $settings->forget('recaptcha_secret_key');
+        }
+
+        if ($normalizedOrigins !== null) {
+            $settings->put('allowed_origins', $normalizedOrigins);
+        }
 
         $apiKey = trim((string) ($data['api_key'] ?? ''));
         if ($apiKey !== '') {
             $settings->put('api_key', Crypt::encryptString($apiKey));
+        }
+
+        $apiAccessTokenInput = trim((string) ($data['api_access_token'] ?? ''));
+        $clearApiAccessToken = $request->boolean('clear_api_access_token');
+        if ($apiAccessTokenInput !== '') {
+            $settings->put('api_access_token', Crypt::encryptString($apiAccessTokenInput));
+        } elseif ($clearApiAccessToken) {
+            $settings->forget('api_access_token');
         }
 
         return back()->with('status', 'Settings saved.');
@@ -225,8 +334,13 @@ class AdminController extends Controller
             ->with('status', 'Document deleted.');
     }
 
-    private function renderAdmin(Settings $settings, GeminiProvider $gemini, DocumentationSyncService $sync, string $activeTab)
-    {
+    private function renderAdmin(
+        Settings $settings,
+        SecuritySettings $security,
+        GeminiProvider $gemini,
+        DocumentationSyncService $sync,
+        string $activeTab
+    ) {
         $products = Product::withCount('documents')->latest()->get();
         $syncState = $sync->getState();
 
@@ -252,7 +366,52 @@ class AdminController extends Controller
             'exampleProduct' => $exampleProduct,
             'syncState' => $syncState,
             'syncIsRunning' => $sync->isSyncRunning($syncState),
+            'widgetTemplates' => WidgetTemplates::all(),
+            'currentTemplate' => WidgetTemplates::resolve($settings->get('widget_template')),
+            'recaptchaEnabled' => $security->recaptchaEnabled(),
+            'recaptchaVersion' => $security->recaptchaVersion(),
+            'recaptchaSiteKey' => $security->recaptchaSiteKey(),
+            'recaptchaMinScore' => $security->recaptchaMinScore(),
+            'recaptchaSkipAuthenticated' => $security->recaptchaSkipAuthenticated(),
+            'hasRecaptchaSecretKey' => $security->hasRecaptchaSecretKey(),
+            'allowedOrigins' => $security->allowedOriginsRaw(),
+            'rateLimitPerMinute' => $security->rateLimitPerMinute(),
+            'rateLimitPerHour' => $security->rateLimitPerHour(),
+            'ipRateLimitPerMinute' => $security->ipRateLimitPerMinute(),
+            'ipRateLimitPerHour' => $security->ipRateLimitPerHour(),
+            'maxMessagesPerConversation' => $security->maxMessagesPerConversation(),
+            'duplicateWindowSeconds' => $security->duplicateWindowSeconds(),
+            'hasApiAccessToken' => $security->hasApiAccessToken(),
         ]);
+    }
+
+    private function normalizeAllowedOrigins(string $raw): string
+    {
+        $entries = preg_split('/[\r\n,]+/', $raw) ?: [];
+        $normalized = [];
+
+        foreach ($entries as $entry) {
+            $rule = trim($entry);
+            if ($rule === '') {
+                continue;
+            }
+
+            if (preg_match('/\s/', $rule) === 1 || $rule === '*' || $rule === '*.*') {
+                throw ValidationException::withMessages([
+                    'allowed_origins' => "Invalid origin entry \"{$rule}\". Use full origins like https://docs.example.com or *.example.com.",
+                ]);
+            }
+
+            if (preg_match('#^(?:https?://)?(?:\*\.)?[a-z0-9.-]+(?::\d{1,5})?(?:/.*)?$#i', $rule) !== 1) {
+                throw ValidationException::withMessages([
+                    'allowed_origins' => "Invalid origin entry \"{$rule}\". Use http(s)://domain, domain, or *.domain.",
+                ]);
+            }
+
+            $normalized[] = rtrim($rule, '/');
+        }
+
+        return implode("\n", array_values(array_unique($normalized)));
     }
 
     private function serializeProducts(): array

@@ -9,6 +9,8 @@ Reusable, documentation-grounded AI customer support package for Laravel applica
 ## Features
 - **Sitemap-based documentation indexing:** Syncs product documentation from XML sitemaps and stores clean `<article>` / `<main>` page content per product slug.
 - **Ranked documentation retrieval:** Filters stopwords and scores matches across titles, URL paths, and page content using database-agnostic queries (MySQL, MariaDB, PostgreSQL, SQLite).
+- **Answer reuse:** Questions that reliably match an already answered one are served from the database, with documentation search as the fallback.
+- **Like / Dislike feedback:** Visitors rate widget answers; ratings re-rank and retire stored answers.
 - **Gemini-powered grounded answers:** Answers strictly from indexed documentation with automatic fallback model support (`fallback_models`), Gemini 3+ `thinkingConfig` handling, and token usage tracking.
 - **Modern Admin UI (`/ai-support`):**
   - Manage **Products & Documentation** and **AI Support Settings** in one place.
@@ -80,7 +82,7 @@ AI_SUPPORT_API_KEY=YOUR_GEMINI_API_KEY
 | `AI_SUPPORT_API_KEY` | `null` | Fallback Gemini API key if not saved via the Admin Settings UI. |
 
 ### 3. Run Database Migrations
-Creates `ai_support_products`, `ai_support_documents`, `ai_support_conversations`, `ai_support_messages`, and `ai_support_settings`:
+Creates `ai_support_products`, `ai_support_documents`, `ai_support_conversations`, `ai_support_messages`, `ai_support_settings`, `ai_support_answers`, `ai_support_answer_terms`, and `ai_support_feedback`. Run it again after upgrading:
 
 ```bash
 php artisan migrate
@@ -151,6 +153,78 @@ The importer accepts URLs matching the product's configured `docs_base_url` host
 
 ---
 
+## Answer Reuse & Feedback
+
+### One shared conversation
+Every question and response of a product is stored in a single conversation. It is never read back as chat history, because it mixes the questions of everyone who uses the widget. Closing the widget empties the chat on screen; stored records are not deleted. Chats are not tied to users, so the "Max messages per conversation" setting is not applied (rate limits still are).
+
+### How a question is answered
+1. The question is compared with stored answers for the same product and tenant. This is local and costs nothing.
+2. If the wording differs too much for that but a stored question is closely related, Gemini is asked whether the two mean the same. Only the questions are sent. A confirmed pair is cached.
+3. A reliable, still current, not disliked match is returned directly: no documentation search and no new answer.
+4. Otherwise documentation is searched, an answer is generated, and it is stored for reuse.
+
+Local matching is deliberately strict. It handles word order, plurals, small typos, and equivalent verbs (`setup` / `configure` / `create`), and refuses matches that differ in action (`create` vs `delete`), question type (`how` vs `what` vs `why`), role (`student` vs `teacher`), negation, or numbers. The Gemini check covers cases such as `install` vs `setup` or an extra word. Questions with no subject words in common are not compared; add domain vocabulary with `answer_reuse.synonyms`, or set `AI_SUPPORT_ANSWER_AI_MATCHING=false` to stay local only.
+
+A reused answer is the stored response itself, so repeats add no copy of it. A new wording of a question is recorded once.
+
+### Follow-up questions
+Earlier turns are used only when a question cannot be understood without them ("and for teachers?", "how do I delete it?"). Then just the previous question and a shortened previous answer are sent. Other questions are sent without history.
+
+### What is never stored for reuse
+- Answers to follow-up questions.
+- Fallback replies, replies cut off by **Maximum response length**, and replies that open by saying the documentation does not confirm the answer (or short ones saying so anywhere).
+- Questions containing an email address, phone number or long identifier, password, or key, and very long questions. This is a pattern filter, not full personal data detection.
+
+When a generated answer is not stored, the reason is written to the application log (`AI Support answer was not stored for reuse`).
+
+### When stored answers expire
+An answer is no longer served once a source page changes or is removed, a new page is added to the product, the product's documentation version changes, or it is older than `max_age_days`.
+
+### Feedback
+Each widget answer has **Like** and **Dislike** buttons; pressing the active one again removes the rating. A response has one rating: changing it updates the same record, and the latest action wins, whoever made it. A disliked answer is not served again (a new one is generated). A liked answer ranks higher among answers that already passed the similarity threshold.
+
+### Multi-tenant isolation
+Answers are shared only within one tenant. By default the tenant is the current default database name plus the signed-in user's `school_id`, resolved while the widget renders and sent back as a signed claim. If your tenants are identified differently (for example by domain in a shared database, for anonymous visitors), provide a resolver:
+
+```php
+use Illuminate\Http\Request;
+use MaheshKerai\SupportAssistant\Contracts\ResolvesTenant;
+
+class SchoolTenant implements ResolvesTenant
+{
+    public function resolve(Request $request): ?string
+    {
+        return $request->getHost(); // null disables reuse for the request
+    }
+}
+
+// config/ai-support.php
+'answer_reuse' => ['tenant_resolver' => SchoolTenant::class, /* keep the other answer_reuse keys */],
+```
+
+If you publish the config, keep the whole `answer_reuse` block. If you previously published the views, republish them so the widget sends the tenant claim; without it, reuse stays off.
+
+The external `POST /chat` API does not reuse answers unless `AI_SUPPORT_ANSWER_REUSE_API=true`. Multi-tenant apps need a resolver that identifies the tenant on API requests before enabling it.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AI_SUPPORT_ANSWER_REUSE` | `true` | Serve and store reusable answers. |
+| `AI_SUPPORT_ANSWER_SIMILARITY` | `0.92` | Minimum match score (`0.5`-`1.0`). |
+| `AI_SUPPORT_ANSWER_MAX_AGE_DAYS` | `30` | Maximum age of a stored answer (`0` = unlimited). |
+| `AI_SUPPORT_ANSWER_AI_MATCHING` | `true` | Let Gemini decide close calls between differently worded questions. |
+| `AI_SUPPORT_ANSWER_REUSE_API` | `false` | Also reuse answers for external API callers. |
+| `AI_SUPPORT_FEEDBACK` | `true` | Show Like / Dislike buttons in the widget. |
+
+### Index existing conversations (single-tenant only)
+Per-session conversations stored before this feature carry no tenant information. On a single-tenant install you can make their opening answers reusable; answers whose documentation has changed since are skipped:
+
+```bash
+php artisan ai-support:index-answers
+```
+
+---
+
 ## Embedding & Customizing the Widget
 
 Add the Blade component once before `</body>` in your main layout:
@@ -187,8 +261,7 @@ Request JSON:
 ```json
 {
   "product": "eschool-saas",
-  "message": "How to setup queue on server?",
-  "conversation_id": null
+  "message": "How to setup queue on server?"
 }
 ```
 
@@ -196,6 +269,9 @@ Response JSON:
 ```json
 {
   "conversation_id": "9f238ec6-02ca-40d1-afa5-7742ccb7e225",
+  "message_id": 1284,
+  "message_token": "6f1c…",
+  "reused": false,
   "answer": "...",
   "sources": [
     {
@@ -203,6 +279,17 @@ Response JSON:
       "url": "https://wrteam-in.github.io/eSchool-SaaS-Doc/installation/admin-panel-installation/queue-setup/"
     }
   ]
+}
+```
+
+`conversation_id` is always the product's shared conversation; a `conversation_id` sent in a request is ignored. To ask a follow-up, send the `message_id` and `message_token` of the response it refers to:
+
+```json
+{
+  "product": "eschool-saas",
+  "message": "How do I restart it?",
+  "previous_message_id": 1284,
+  "previous_message_token": "6f1c…"
 }
 ```
 
@@ -223,3 +310,15 @@ Before exposing the widget publicly:
 - Gemini requests pass the key in the `x-goog-api-key` header rather than URL query strings.
 - Retrieved documentation is marked as untrusted reference content inside the system prompt.
 - All Markdown, headings, lists, links (`http:`/`https:` only), and code blocks in the widget are constructed safely via DOM nodes and `textContent` without `innerHTML`.
+
+---
+
+## ☕ Buy Me a Coffee
+
+If this package saves you time, you can support its development:
+
+👉 [buymeacoffee.com/maheshkerai](https://buymeacoffee.com/maheshkerai)
+
+<a href="https://buymeacoffee.com/maheshkerai">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50">
+</a>
